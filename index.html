@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Ghost Hunt - Leaderboard Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe AI Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Creepster&family=Kanit:wght@300;500;700&display=swap');
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            color: white;
+            font-family: 'Kanit', sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .creepster { font-family: 'Creepster', cursive; }
+
+        /* AR Layers */
+        #input_video { display: none; }
+        #output_canvas {
+            position: fixed;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            object-fit: fill;
+            z-index: 1;
+        }
+
+        #vignette-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100vw; height: 100vh;
+            background: radial-gradient(circle at center, transparent 30%, rgba(0, 0, 0, 0.85) 100%);
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        /* เป้าเล็ง 2 มือ */
+        .hand-cursor {
+            position: fixed;
+            width: 50px; height: 50px;
+            border: 3px solid rgba(0, 255, 255, 0.8);
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 25;
+            pointer-events: none;
+            display: none;
+            transition: border-color 0.1s, transform 0.1s;
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.5);
+        }
+
+        .cursor-fist {
+            border-color: rgba(255, 0, 0, 0.9) !important;
+            background-color: rgba(255, 0, 0, 0.4);
+            transform: translate(-50%, -50%) scale(0.7) !important;
+            box-shadow: 0 0 20px rgba(255, 0, 0, 0.8) !important;
+        }
+
+        /* ผี */
+        .ghost {
+            position: absolute;
+            font-size: 5rem;
+            transition: opacity 0.5s;
+            animation: float 2.5s infinite ease-in-out alternate;
+            z-index: 5;
+            filter: drop-shadow(0 0 15px rgba(255, 0, 0, 0.6));
+            pointer-events: none;
+        }
+
+        @keyframes float {
+            0% { transform: translateY(0px) scale(1); }
+            100% { transform: translateY(-30px) scale(1.1); }
+        }
+
+        /* เอฟเฟกต์ยิงพลัง */
+        .particle {
+            position: absolute;
+            width: 20px; height: 20px;
+            background: #00ffff;
+            border-radius: 50%;
+            pointer-events: none;
+            animation: burst 0.4s ease-out forwards;
+            z-index: 20;
+            box-shadow: 0 0 20px #00ffff, 0 0 40px #00ffff;
+            transform: translate(-50%, -50%);
+        }
+
+        @keyframes burst {
+            0% { transform: translate(-50%, -50%) scale(0.5); opacity: 1; }
+            100% { transform: translate(-50%, -50%) scale(4); opacity: 0; }
+        }
+
+        #damage-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100vw; height: 100vh;
+            background: rgba(255, 0, 0, 0.5);
+            z-index: 50;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+
+        .shake { animation: shake 0.3s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-10px, 0, 0); }
+            20%, 80% { transform: translate3d(10px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-15px, 0, 0); }
+            40%, 60% { transform: translate3d(15px, 0, 0); }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- AR Camera View -->
+    <video id="input_video"></video>
+    <canvas id="output_canvas"></canvas>
+    
+    <div id="vignette-overlay"></div>
+    <div id="hand-cursor-0" class="hand-cursor"></div>
+    <div id="hand-cursor-1" class="hand-cursor"></div>
+    <div id="damage-overlay"></div>
+    <div id="ghost-container"></div>
+
+    <!-- UI หลักตอนเล่น -->
+    <div id="game-ui" class="hidden absolute top-0 left-0 z-30 p-4 w-full flex justify-between items-start pointer-events-none">
+        <div class="flex flex-col gap-2 w-1/2 max-w-xs bg-black bg-opacity-50 p-2 rounded-lg backdrop-blur-sm border border-gray-700">
+            <!-- HP Bar -->
+            <div class="flex items-center gap-3">
+                <span class="text-red-500 font-bold w-10">HP</span>
+                <div class="w-full bg-gray-800 h-4 rounded border border-gray-600 overflow-hidden">
+                    <div id="hp-bar" class="bg-red-600 h-full transition-all duration-300" style="width: 100%;"></div>
+                </div>
+            </div>
+            <!-- Energy Bar -->
+            <div class="flex items-center gap-3">
+                <span class="text-blue-400 font-bold w-10">ENG</span>
+                <div class="w-full bg-gray-800 h-4 rounded border border-gray-600 overflow-hidden">
+                    <div id="energy-bar" class="bg-blue-500 h-full transition-all duration-300" style="width: 100%;"></div>
+                </div>
+            </div>
+        </div>
+        
+        <div class="text-right bg-black bg-opacity-50 p-2 rounded-lg backdrop-blur-sm border border-gray-700">
+            <p class="text-xl font-bold text-gray-300">SCORE: <span id="score-text" class="text-white text-2xl">0</span></p>
+        </div>
+    </div>
+
+    <!-- หน้าจอเมนูหลัก -->
+    <div id="menu-screen" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black bg-opacity-90">
+        <h1 class="creepster text-5xl md:text-7xl text-red-600 mb-2 tracking-widest text-center drop-shadow-[0_0_10px_red]">AR GHOST HUNT</h1>
+        <p class="text-xl text-gray-400 font-kanit tracking-normal mb-6">Hand Tracking + Leaderboard</p>
+        
+        <div class="bg-gray-900 border border-gray-700 p-6 rounded-xl max-w-md text-center mb-8 shadow-2xl">
+            <h3 class="text-xl text-yellow-400 mb-4 font-bold">วิธีเล่น (Gesture Control)</h3>
+            <ul class="text-gray-300 text-left list-disc list-inside space-y-2">
+                <li>เปิดกล้องและยกมือขึ้นมาในจอ <strong>(รองรับ 2 มือ)</strong></li>
+                <li><strong>แบมือ 🖐️</strong> = เล็งเป้าหมาย (เป้าสีฟ้า)</li>
+                <li><strong>กำหมัด ✊ ค้างไว้แล้วต่อย (ขยับมือเร็วๆ)</strong> = โจมตีผี</li>
+            </ul>
+        </div>
+
+        <div class="flex gap-4">
+            <button id="start-btn" onclick="initARGame()" class="px-6 py-3 bg-red-800 hover:bg-red-600 text-white text-xl font-bold rounded-lg border-2 border-red-500 transition-all shadow-[0_0_15px_red]">
+                เริ่มเกม (เปิดกล้อง)
+            </button>
+            <button onclick="showLeaderboard()" class="px-6 py-3 bg-blue-800 hover:bg-blue-600 text-white text-xl font-bold rounded-lg border-2 border-blue-500 transition-all shadow-[0_0_15px_blue]">
+                ดูอันดับคะแนน
+            </button>
+        </div>
+        <p id="loading-text" class="hidden text-yellow-400 mt-4 animate-pulse">กำลังโหลด AI กรุณารอสักครู่...</p>
+    </div>
+
+    <!-- หน้าจอ Leaderboard Modal -->
+    <div id="leaderboard-screen" class="hidden fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black bg-opacity-95">
+        <div class="bg-gray-900 border border-yellow-600 rounded-xl p-6 w-11/12 max-w-lg shadow-[0_0_30px_rgba(202,138,4,0.5)]">
+            <h2 class="creepster text-4xl text-yellow-500 text-center mb-6 tracking-wider">TOP 10 GHOST HUNTERS</h2>
+            
+            <div class="overflow-y-auto max-h-64 mb-6">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="border-b border-gray-700 text-gray-400">
+                            <th class="p-2">อันดับ</th>
+                            <th class="p-2">ชื่อผู้เล่น</th>
+                            <th class="p-2 text-right">วิญญาณที่ล่าได้</th>
+                        </tr>
+                    </thead>
+                    <tbody id="leaderboard-body">
+                        <!-- ข้อมูลตารางคะแนนจะถูกเพิ่มด้วย JavaScript ตรงนี้ -->
+                    </tbody>
+                </table>
+                <p id="leaderboard-loading" class="text-center text-gray-400 mt-4">กำลังโหลดข้อมูล...</p>
+            </div>
+
+            <div class="text-center">
+                <button onclick="closeLeaderboard()" class="px-8 py-2 bg-gray-700 hover:bg-gray-600 text-white font-bold rounded border border-gray-500 transition-all">
+                    ปิดหน้าต่าง
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- หน้าจอ Game Over -->
+    <div id="gameover-screen" class="hidden fixed inset-0 z-50 flex flex-col items-center justify-center bg-black bg-opacity-95">
+        <h1 class="creepster text-7xl text-red-600 mb-4 tracking-widest drop-shadow-[0_0_20px_red]">YOU DIED</h1>
+        <p class="text-2xl mb-6">วิญญาณที่กำจัดได้: <span id="final-score" class="text-yellow-400 font-bold text-4xl">0</span></p>
+        
+        <!-- ส่วนบันทึกคะแนน -->
+        <div class="bg-gray-900 p-6 rounded-lg border border-gray-700 mb-8 w-11/12 max-w-sm text-center">
+            <p class="text-lg mb-3 font-bold text-blue-300">บันทึกสถิติของคุณ</p>
+            <input type="text" id="player-name" placeholder="ใส่ชื่อผู้เล่น..." maxlength="15" class="w-full p-3 rounded bg-gray-800 text-white border border-gray-600 focus:outline-none focus:border-blue-500 mb-4 text-center text-xl">
+            <button id="submit-score-btn" onclick="submitScore()" class="w-full px-4 py-3 bg-blue-700 hover:bg-blue-600 text-white font-bold rounded transition-all">
+                บันทึกคะแนน
+            </button>
+        </div>
+
+        <div class="flex gap-4">
+            <button onclick="showLeaderboard()" class="px-6 py-3 bg-gray-800 hover:bg-gray-700 text-white font-bold rounded-lg border border-gray-500 transition-all">
+                ดูอันดับ
+            </button>
+            <button onclick="location.reload()" class="px-6 py-3 bg-red-800 hover:bg-red-700 text-white font-bold rounded-lg border border-red-500 transition-all">
+                เล่นอีกครั้ง
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // API Configuration (เชื่อมต่อ Node.js)
+        // ==========================================
+        const API_URL = 'http://localhost:3000/api';
+
+        // 1. ฟังก์ชันดึงข้อมูล Leaderboard จาก Backend
+        async function fetchLeaderboard() {
+            const tbody = document.getElementById('leaderboard-body');
+            const loading = document.getElementById('leaderboard-loading');
+            
+            tbody.innerHTML = '';
+            loading.style.display = 'block';
+
+            try {
+                const response = await fetch(`${API_URL}/leaderboard`);
+                const result = await response.json();
+
+                loading.style.display = 'none';
+
+                if (result.success && result.data.length > 0) {
+                    result.data.forEach((player, index) => {
+                        const tr = document.createElement('tr');
+                        tr.className = "border-b border-gray-800 hover:bg-gray-800 transition-colors";
+                        
+                        // ไฮไลต์อันดับ 1-3 ด้วยสี
+                        let rankColor = 'text-gray-300';
+                        if(index === 0) rankColor = 'text-yellow-400 font-bold text-xl drop-shadow-[0_0_5px_yellow]';
+                        if(index === 1) rankColor = 'text-gray-300 font-bold text-lg';
+                        if(index === 2) rankColor = 'text-orange-400 font-bold text-lg';
+
+                        tr.innerHTML = `
+                            <td class="p-3 ${rankColor}">#${index + 1}</td>
+                            <td class="p-3 font-bold ${rankColor}">${player.name}</td>
+                            <td class="p-3 text-right text-yellow-300 font-bold text-lg">${player.score}</td>
+                        `;
+                        tbody.appendChild(tr);
+                    });
+                } else {
+                    loading.innerText = 'ยังไม่มีข้อมูลการเล่น';
+                    loading.style.display = 'block';
+                }
+            } catch (error) {
+                loading.innerText = 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้';
+                console.error("Error Fetching Leaderboard:", error);
+            }
+        }
+
+        // 2. ฟังก์ชันส่งคะแนนไปยัง Backend
+        async function submitScore() {
+            const nameInput = document.getElementById('player-name').value.trim();
+            const submitBtn = document.getElementById('submit-score-btn');
+
+            if (!nameInput) {
+                alert("กรุณากรอกชื่อก่อนบันทึกคะแนนครับ!");
+                return;
+            }
+
+            submitBtn.innerText = "กำลังบันทึก...";
+            submitBtn.disabled = true;
+
+            try {
+                const response = await fetch(`${API_URL}/score`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: nameInput, score: player.score })
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    submitBtn.innerText = "บันทึกสำเร็จ!";
+                    submitBtn.classList.remove('bg-blue-700', 'hover:bg-blue-600');
+                    submitBtn.classList.add('bg-green-600');
+                    // ปิดปุ่มและโชว์ Leaderboard อัตโนมัติหลังบันทึกสำเร็จ
+                    setTimeout(() => {
+                        showLeaderboard();
+                    }, 1000);
+                } else {
+                    alert("เกิดข้อผิดพลาด: " + result.message);
+                    submitBtn.innerText = "ลองใหม่อีกครั้ง";
+                    submitBtn.disabled = false;
+                }
+            } catch (error) {
+                alert("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาเช็คว่า Node.js รันอยู่หรือไม่");
+                submitBtn.innerText = "ลองใหม่อีกครั้ง";
+                submitBtn.disabled = false;
+            }
+        }
+
+        // UI Modals
+        function showLeaderboard() {
+            document.getElementById('leaderboard-screen').classList.remove('hidden');
+            fetchLeaderboard();
+        }
+
+        function closeLeaderboard() {
+            document.getElementById('leaderboard-screen').classList.add('hidden');
+        }
+
+
+        // ==========================================
+        // Game Logic & AR System (ระบบเดิมทั้งหมด)
+        // ==========================================
+        let player = { hp: 100, maxHp: 100, energy: 100, maxEnergy: 100, score: 0 };
+        let isPlaying = false;
+        let isAILoaded = false;
+        let gameLoopInterval, ghostSpawnInterval;
+        let ghosts = [];
+        let prevHandData = [null, null];
+        let lastPunchTime = [0, 0];
+
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const handCursors = [document.getElementById('hand-cursor-0'), document.getElementById('hand-cursor-1')];
+        const ghostContainer = document.getElementById('ghost-container');
+        
+        const hpBar = document.getElementById('hp-bar');
+        const energyBar = document.getElementById('energy-bar');
+        const scoreText = document.getElementById('score-text');
+        const damageOverlay = document.getElementById('damage-overlay');
+
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 1280, height: 720, facingMode: 'environment'
+        });
+
+        function initARGame() {
+            document.getElementById('start-btn').classList.add('hidden');
+            document.getElementById('loading-text').classList.remove('hidden');
+            camera.start().catch(err => {
+                alert("ไม่สามารถเปิดกล้องได้ กรุณาให้สิทธิ์การเข้าถึงกล้อง");
+                location.reload();
+            });
+        }
+
+        function onResults(results) {
+            if (!isAILoaded && results.image) {
+                isAILoaded = true;
+                startGame();
+            }
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.translate(canvasElement.width, 0);
+            canvasCtx.scale(-1, 1);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            handCursors[0].style.display = 'none';
+            handCursors[1].style.display = 'none';
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                let currentTime = Date.now();
+
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    if (i > 1) break; 
+                    const landmarks = results.multiHandLandmarks[i];
+                    const cursor = handCursors[i];
+                    
+                    let skeletonColor = (i === 0) ? 'rgba(0, 255, 0, 0.6)' : 'rgba(255, 165, 0, 0.6)';
+                    drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: skeletonColor, lineWidth: 3});
+                    drawLandmarks(canvasCtx, landmarks, {color: 'rgba(255, 0, 0, 0.8)', lineWidth: 1, radius: 2});
+
+                    let px = (1 - landmarks[9].x) * window.innerWidth;
+                    let py = landmarks[9].y * window.innerHeight;
+
+                    cursor.style.left = `${px}px`;
+                    cursor.style.top = `${py}px`;
+                    cursor.style.display = 'block';
+
+                    let handSize = Math.hypot(landmarks[0].x - landmarks[9].x, landmarks[0].y - landmarks[9].y);
+                    let isFist = detectFist(landmarks);
+
+                    if (isFist) {
+                        cursor.classList.add('cursor-fist');
+                        if (prevHandData[i] && (currentTime - lastPunchTime[i] > 400)) { 
+                            let dt = currentTime - prevHandData[i].time;
+                            if (dt > 0) {
+                                let speedXY = Math.hypot(px - prevHandData[i].px, py - prevHandData[i].py);
+                                let velocityXY = speedXY / dt;
+                                let velocitySize = (handSize - prevHandData[i].size) / dt; 
+
+                                if (velocityXY > 1.2 || velocitySize > 0.0002) {
+                                    triggerAttack(px, py);
+                                    lastPunchTime[i] = currentTime;
+                                }
+                            }
+                        }
+                    } else {
+                        cursor.classList.remove('cursor-fist');
+                    }
+                    prevHandData[i] = { px: px, py: py, size: handSize, time: currentTime };
+                }
+                for (let j = results.multiHandLandmarks.length; j < 2; j++) prevHandData[j] = null;
+            } else {
+                prevHandData = [null, null];
+            }
+            canvasCtx.restore();
+        }
+
+        function detectFist(landmarks) {
+            const dist = (p1, p2) => Math.hypot(p1.x - p2.x, p1.y - p2.y);
+            const wrist = landmarks[0];
+            let curledFingers = 0;
+            const tips = [8, 12, 16, 20];
+            const mcps = [5, 9, 13, 17];
+            for (let i = 0; i < 4; i++) {
+                if (dist(landmarks[tips[i]], wrist) < dist(landmarks[mcps[i]], wrist) * 1.2) curledFingers++;
+            }
+            return curledFingers >= 3;
+        }
+
+        function startGame() {
+            document.getElementById('menu-screen').classList.add('hidden');
+            document.getElementById('game-ui').classList.remove('hidden');
+            player.hp = player.maxHp;
+            player.energy = player.maxEnergy;
+            player.score = 0;
+            updateUI();
+            isPlaying = true;
+            gameLoopInterval = setInterval(gameTick, 100);
+            scheduleNextGhost();
+        }
+
+        function scheduleNextGhost() {
+            if (!isPlaying) return;
+            let delay = Math.random() * 2000 + 1500;
+            ghostSpawnInterval = setTimeout(() => {
+                spawnGhost();
+                scheduleNextGhost();
+            }, delay);
+        }
+
+        function spawnGhost() {
+            if (!isPlaying) return;
+            const ghostEl = document.createElement('div');
+            ghostEl.className = 'ghost';
+            const ghostTypes = ['👻', '💀', '👽', '🧛'];
+            ghostEl.innerText = ghostTypes[Math.floor(Math.random() * ghostTypes.length)];
+            
+            const x = Math.random() * (window.innerWidth - 150) + 50;
+            const y = Math.random() * (window.innerHeight - 150) + 50;
+            ghostEl.style.left = `${x}px`;
+            ghostEl.style.top = `${y}px`;
+            ghostEl.style.opacity = '0';
+
+            ghostContainer.appendChild(ghostEl);
+            setTimeout(() => { ghostEl.style.opacity = '1'; }, 10);
+
+            ghosts.push({
+                element: ghostEl,
+                spawnTime: Date.now(),
+                lifetime: 4000 + (Math.random() * 2000)
+            });
+        }
+
+        function triggerAttack(x, y) {
+            if (!isPlaying) return;
+            if (player.energy < 15) return;
+
+            let hitAnyGhost = false;
+            for (let i = ghosts.length - 1; i >= 0; i--) {
+                let g = ghosts[i];
+                let rect = g.element.getBoundingClientRect();
+                let padding = 50; 
+                if (x >= rect.left - padding && x <= rect.right + padding &&
+                    y >= rect.top - padding && y <= rect.bottom + padding) {
+                    
+                    hitAnyGhost = true;
+                    player.energy -= 15;
+                    createParticle(x, y);
+                    removeGhost(g.element);
+                    player.score += 1;
+                    updateUI();
+                    break;
+                }
+            }
+            if (!hitAnyGhost) { player.energy -= 5; updateUI(); }
+        }
+
+        function createParticle(x, y) {
+            const particle = document.createElement('div');
+            particle.className = 'particle';
+            particle.style.left = `${x}px`;
+            particle.style.top = `${y}px`;
+            document.body.appendChild(particle);
+            setTimeout(() => particle.remove(), 400);
+        }
+
+        function removeGhost(ghostEl) {
+            ghostEl.style.transform = 'scale(0) rotate(180deg)';
+            ghostEl.style.opacity = '0';
+            const index = ghosts.findIndex(g => g.element === ghostEl);
+            if (index > -1) ghosts.splice(index, 1);
+            setTimeout(() => { if (ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl); }, 300);
+        }
+
+        function takeDamage(amount) {
+            player.hp -= amount;
+            damageOverlay.style.opacity = '1';
+            document.body.classList.add('shake');
+            setTimeout(() => {
+                damageOverlay.style.opacity = '0';
+                document.body.classList.remove('shake');
+            }, 300);
+            updateUI();
+            if (player.hp <= 0) gameOver();
+        }
+
+        function gameTick() {
+            if (!isPlaying) return;
+            if (player.energy < player.maxEnergy) { player.energy += 1; updateUI(); }
+
+            const now = Date.now();
+            for (let i = ghosts.length - 1; i >= 0; i--) {
+                let g = ghosts[i];
+                if (now - g.spawnTime > g.lifetime) {
+                    takeDamage(20);
+                    removeGhost(g.element);
+                }
+            }
+        }
+
+        function updateUI() {
+            hpBar.style.width = `${Math.max(0, (player.hp / player.maxHp) * 100)}%`;
+            energyBar.style.width = `${Math.max(0, (player.energy / player.maxEnergy) * 100)}%`;
+            scoreText.innerText = player.score;
+        }
+
+        function gameOver() {
+            isPlaying = false;
+            clearInterval(gameLoopInterval);
+            clearTimeout(ghostSpawnInterval);
+            
+            // รีเซ็ตปุ่มบันทึกคะแนน
+            const submitBtn = document.getElementById('submit-score-btn');
+            submitBtn.disabled = false;
+            submitBtn.innerText = "บันทึกคะแนน";
+            submitBtn.className = "w-full px-4 py-3 bg-blue-700 hover:bg-blue-600 text-white font-bold rounded transition-all";
+
+            document.getElementById('final-score').innerText = player.score;
+            document.getElementById('game-ui').classList.add('hidden');
+            document.getElementById('gameover-screen').classList.remove('hidden');
+            handCursors[0].style.display = 'none';
+            handCursors[1].style.display = 'none';
+        }
+    </script>
+</body>
+</html>
